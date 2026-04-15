@@ -12,10 +12,53 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $POSTGRES_USER"]
+      # Use $$ so Compose does not substitute host env; shell inside container expands $POSTGRES_USER
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 5
+
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    container_name: booking-pubsub
+    restart: unless-stopped
+    command: >
+      gcloud beta emulators pubsub start
+      --project=local-booking-project
+      --host-port=0.0.0.0:8085
+    ports:
+      - "8085:8085"
+    healthcheck:
+      # google-cloud-cli:emulators image has no nc(1); use Python TCP connect
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',8085)); s.close()",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  pubsub-init:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    container_name: booking-pubsub-init
+    depends_on:
+      pubsub:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "
+      export PUBSUB_EMULATOR_HOST=pubsub:8085 &&
+      for i in $(seq 1 20); do
+        gcloud pubsub topics create reservation-created --project=local-booking-project && break || sleep 2;
+      done &&
+      gcloud pubsub subscriptions create reservation-created-sub \
+        --topic=reservation-created \
+        --project=local-booking-project
+      "
+    restart: "no"
 
 volumes:
   postgres_data:
